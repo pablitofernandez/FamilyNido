@@ -1,4 +1,4 @@
-# FamilyNido — production compose stack for the home Ubuntu server.
+# FamilyNido — production compose stack for the home server.
 # Pulls pre-built images from GHCR (published by .github/workflows/build-and-push.yml)
 # instead of building on the host. Run from /opt/familynido/ (or wherever this
 # file lives alongside its .env) with:
@@ -6,8 +6,10 @@
 #   docker compose -f docker-compose.prod.yml pull
 #   docker compose -f docker-compose.prod.yml up -d
 #
-# Assumes an external Traefik instance terminates TLS via the configured
-# cert resolver on the ${TRAEFIK_NETWORK} network.
+# Supports both Traefik and nginx-proxy out of the box. Set
+# FAMILYNIDO_PROXY_NETWORK to match your proxy's Docker network
+# (default: traefik). For nginx-proxy, also set FAMILYNIDO_VIRTUAL_HOST
+# and FAMILYNIDO_VIRTUAL_PORT in your .env file.
 
 services:
   db:
@@ -15,14 +17,14 @@ services:
     container_name: familynido-db
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${POSTGRES_DB}
-      POSTGRES_USER: ${POSTGRES_USER}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${FAMILYNIDO_POSTGRES_DB}
+      POSTGRES_USER: ${FAMILYNIDO_POSTGRES_USER}
+      POSTGRES_PASSWORD: ${FAMILYNIDO_POSTGRES_PASSWORD}
       TZ: ${FAMILYNIDO_TIMEZONE}
     volumes:
       - familynido-db-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      test: ["CMD-SHELL", "pg_isready -U $${FAMILYNIDO_POSTGRES_USER} -d $${FAMILYNIDO_POSTGRES_DB}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -42,30 +44,30 @@ services:
       # values empty to keep the default (system UID 100). Set them to a
       # specific UID/GID (e.g. 1000:1000) when the files volume is a bind
       # mount and you want the writes to appear under that host user.
-      PUID: ${PUID:-}
-      PGID: ${PGID:-}
+      PUID: ${FAMILYNIDO_PUID:-}
+      PGID: ${FAMILYNIDO_PGID:-}
       ASPNETCORE_ENVIRONMENT: Production
-      ASPNETCORE_HTTP_PORTS: "8080"
+      ASPNETCORE_HTTP_PORTS: ${FAMILYNIDO_API_PORT:-8080}
       ASPNETCORE_FORWARDEDHEADERS_ENABLED: "true"
-      ConnectionStrings__Postgres: Host=db;Port=5432;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
-      Oidc__Authority: ${OIDC_AUTHORITY}
-      Oidc__ClientId: ${OIDC_CLIENT_ID}
-      Oidc__ClientSecret: ${OIDC_CLIENT_SECRET}
-      Oidc__RequireHttpsMetadata: ${OIDC_REQUIRE_HTTPS}
+      ConnectionStrings__Postgres: Host=${FAMILYNIDO_DB_HOST:-db};Port=${FAMILYNIDO_DB_PORT:-5432};Database=${FAMILYNIDO_POSTGRES_DB};Username=${FAMILYNIDO_POSTGRES_USER};Password=${FAMILYNIDO_POSTGRES_PASSWORD}
+      Oidc__Authority: ${FAMILYNIDO_OIDC_AUTHORITY}
+      Oidc__ClientId: ${FAMILYNIDO_OIDC_CLIENT_ID}
+      Oidc__ClientSecret: ${FAMILYNIDO_OIDC_CLIENT_SECRET}
+      Oidc__RequireHttpsMetadata: ${FAMILYNIDO_OIDC_REQUIRE_HTTPS}
       Family__DefaultTimeZone: ${FAMILYNIDO_TIMEZONE}
       Cors__AllowedOrigins__0: ${FAMILYNIDO_BASE_URL}
-      Calendar__GoogleClientId: ${GOOGLE_CLIENT_ID}
-      Calendar__GoogleClientSecret: ${GOOGLE_CLIENT_SECRET}
-      Calendar__OAuthRedirectUri: ${GOOGLE_OAUTH_REDIRECT_URI}
-      Email__Enabled: ${EMAIL__ENABLED:-false}
-      Email__SmtpHost: ${EMAIL__SMTPHOST:-}
-      Email__SmtpPort: ${EMAIL__SMTPPORT:-587}
-      Email__SmtpUsername: ${EMAIL__SMTPUSERNAME:-}
-      Email__SmtpPassword: ${EMAIL__SMTPPASSWORD:-}
-      Email__SmtpUseStartTls: ${EMAIL__SMTPUSESTARTTLS:-true}
-      Email__From: ${EMAIL__FROM:-FamilyNido <noreply@familynido.example.com>}
-      Email__AppBaseUrl: ${EMAIL__APPBASEURL:-${FAMILYNIDO_BASE_URL}}
-      Email__InvitationLifetime: ${EMAIL__INVITATIONLIFETIME:-7.00:00:00}
+      Calendar__GoogleClientId: ${FAMILYNIDO_GOOGLE_CLIENT_ID}
+      Calendar__GoogleClientSecret: ${FAMILYNIDO_GOOGLE_CLIENT_SECRET}
+      Calendar__OAuthRedirectUri: ${FAMILYNIDO_GOOGLE_OAUTH_REDIRECT_URI}
+      Email__Enabled: ${FAMILYNIDO_EMAIL_ENABLED:-false}
+      Email__SmtpHost: ${FAMILYNIDO_EMAIL_SMTPHOST:-}
+      Email__SmtpPort: ${FAMILYNIDO_EMAIL_SMTPPORT:-587}
+      Email__SmtpUsername: ${FAMILYNIDO_EMAIL_SMTPUSERNAME:-}
+      Email__SmtpPassword: ${FAMILYNIDO_EMAIL_SMTPPASSWORD:-}
+      Email__SmtpUseStartTls: ${FAMILYNIDO_EMAIL_SMTPUSESTARTTLS:-true}
+      Email__From: ${FAMILYNIDO_EMAIL_FROM:-FamilyNido <noreply@familynido.example.com>}
+      Email__AppBaseUrl: ${FAMILYNIDO_EMAIL_APPBASEURL:-${FAMILYNIDO_BASE_URL}}
+      Email__InvitationLifetime: ${FAMILYNIDO_EMAIL_INVITATIONLIFETIME:-7.00:00:00}
       TZ: ${FAMILYNIDO_TIMEZONE}
     volumes:
       - familynido-files:/app/data/files
@@ -77,6 +79,13 @@ services:
       - internal
     labels:
       - com.centurylinklabs.watchtower.enable=true
+    # Healthcheck with configurable port (overrides the Dockerfile default).
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:${FAMILYNIDO_API_PORT:-8080}/health/live"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
 
   web:
     image: ghcr.io/${GHCR_OWNER}/familynido-web:${IMAGE_TAG:-latest}
@@ -84,16 +93,39 @@ services:
     restart: unless-stopped
     depends_on:
       - api
+    environment:
+      # Injected into the nginx template via envsubst (official nginx image
+      # entrypoint). NGINX_ENVSUBST_VARS limits substitution to exactly these
+      # three variables — nginx's own $host, $uri, $scheme etc. are untouched.
+      NGINX_PORT: ${FAMILYNIDO_WEB_PORT:-8080}
+      FAMILYNIDO_API_HOST: ${FAMILYNIDO_API_HOST:-api}
+      FAMILYNIDO_API_PORT: ${FAMILYNIDO_API_PORT:-8080}
+      # Double-$$ escapes the dollar sign so compose passes literal
+      # $VARNAME strings to the nginx entrypoint.
+      NGINX_ENVSUBST_VARS: "$$NGINX_PORT $$FAMILYNIDO_API_HOST $$FAMILYNIDO_API_PORT"
     networks:
       - internal
-      - traefik
+      - proxy
     labels:
       - com.centurylinklabs.watchtower.enable=true
-      - traefik.docker.network=${TRAEFIK_NETWORK}
-      - traefik.http.routers.${TRAEFIK_ROUTER_NAME}.rule=Host(`${TRAEFIK_HOST}`)
-      - traefik.http.routers.${TRAEFIK_ROUTER_NAME}.tls=true
-      - traefik.http.routers.${TRAEFIK_ROUTER_NAME}.tls.certresolver=${TRAEFIK_TLS_RESOLVER}
-      - traefik.http.services.${TRAEFIK_ROUTER_NAME}.loadbalancer.server.port=8080
+      # Traefik labels (active when FAMILYNIDO_PROXY_NETWORK=traefik).
+      - traefik.docker.network=${FAMILYNIDO_PROXY_NETWORK:-traefik}
+      - traefik.http.routers.${FAMILYNIDO_TRAEFIK_ROUTER_NAME:-familynido}.rule=Host(`${FAMILYNIDO_TRAEFIK_HOST}`)
+      - traefik.http.routers.${FAMILYNIDO_TRAEFIK_ROUTER_NAME:-familynido}.tls=true
+      - traefik.http.routers.${FAMILYNIDO_TRAEFIK_ROUTER_NAME:-familynido}.tls.certresolver=${FAMILYNIDO_TRAEFIK_TLS_RESOLVER:-letsencrypt}
+      - traefik.http.services.${FAMILYNIDO_TRAEFIK_ROUTER_NAME:-familynido}.loadbalancer.server.port=${FAMILYNIDO_WEB_PORT:-8080}
+      # nginx-proxy labels (active when FAMILYNIDO_PROXY_NETWORK=nginx-proxy
+      # or similar). Harmless when Traefik is the proxy — each proxy only
+      # reads its own label namespace.
+      - VIRTUAL_HOST=${FAMILYNIDO_VIRTUAL_HOST:-${FAMILYNIDO_TRAEFIK_HOST}}
+      - VIRTUAL_PORT=${FAMILYNIDO_WEB_PORT:-8080}
+    # Healthcheck with configurable port (overrides the Dockerfile default).
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:${FAMILYNIDO_WEB_PORT:-8080}/healthz"]
+      interval: 30s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
 volumes:
   familynido-db-data:
@@ -103,6 +135,6 @@ volumes:
 networks:
   internal:
     driver: bridge
-  traefik:
-    name: ${TRAEFIK_NETWORK}
+  proxy:
+    name: ${FAMILYNIDO_PROXY_NETWORK:-traefik}
     external: true

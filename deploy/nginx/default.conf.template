@@ -1,17 +1,17 @@
 server {
-    listen       8080;
-    listen       [::]:8080;
+    listen       ${NGINX_PORT};
+    listen       [::]:${NGINX_PORT};
     server_name  _;
 
     root  /usr/share/nginx/html;
     index index.html;
 
-    # We sit behind Traefik on a different scheme/port. nginx defaults to
+    # We sit behind a reverse proxy on a different scheme/port. nginx defaults to
     # `absolute_redirect on`, which would rewrite a `return 302 /es/;` to an
-    # absolute `http://<server_name>:8080/es/` — and the browser would then
+    # absolute `http://<server_name>:<port>/es/` — and the browser would then
     # follow that to the internal port, bypassing the proxy.
     # Sending only the path lets the browser resolve it against the public
-    # URL it actually used (https://familia.example.com/...).
+    # URL it actually used (https://example.com/...).
     absolute_redirect off;
 
     # Bigger proxy buffers for the API responses. The /signin-oidc 302 returns
@@ -57,14 +57,14 @@ server {
         try_files $uri =404;
     }
 
-    # Pass /api through to the backend container (name "api" in compose).
+    # Pass /api through to the backend container.
     location /api/ {
-        proxy_pass              http://api:8080;
+        proxy_pass              http://${FAMILYNIDO_API_HOST}:${FAMILYNIDO_API_PORT};
         proxy_http_version      1.1;
         proxy_set_header        Host               $host;
         proxy_set_header        X-Real-IP          $remote_addr;
         proxy_set_header        X-Forwarded-For    $proxy_add_x_forwarded_for;
-        # Preserve the scheme Traefik announced to the outside world
+        # Preserve the scheme the reverse proxy announced to the outside world
         # (https) instead of overwriting it with nginx's own $scheme (http).
         proxy_set_header        X-Forwarded-Proto  $http_x_forwarded_proto;
         proxy_read_timeout      60s;
@@ -74,7 +74,7 @@ server {
     # headers as /api/ so the OIDC middleware validates the callback against
     # the public host/scheme and the AuthenticationProperties round-trip works.
     location = /signin-oidc {
-        proxy_pass              http://api:8080;
+        proxy_pass              http://${FAMILYNIDO_API_HOST}:${FAMILYNIDO_API_PORT};
         proxy_http_version      1.1;
         proxy_set_header        Host               $host;
         proxy_set_header        X-Real-IP          $remote_addr;
@@ -82,7 +82,7 @@ server {
         proxy_set_header        X-Forwarded-Proto  $http_x_forwarded_proto;
     }
     location = /signout-callback-oidc {
-        proxy_pass              http://api:8080;
+        proxy_pass              http://${FAMILYNIDO_API_HOST}:${FAMILYNIDO_API_PORT};
         proxy_http_version      1.1;
         proxy_set_header        Host               $host;
         proxy_set_header        X-Real-IP          $remote_addr;

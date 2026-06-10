@@ -35,8 +35,10 @@ RUN addgroup -S familynido && adduser -S -G familynido familynido \
     && mkdir -p /app/data/files /home/familynido/.aspnet/DataProtection-Keys \
     && chown -R familynido:familynido /app /home/familynido
 
+# ASPNETCORE_HTTP_PORTS is managed by docker-compose (FAMILYNIDO_API_PORT).
+# The compose file always sets it, so the Dockerfile no longer hardcodes a
+# default port — the compose default of 8080 serves as the fallback.
 ENV ASPNETCORE_ENVIRONMENT=Production \
-    ASPNETCORE_HTTP_PORTS=8080 \
     DOTNET_RUNNING_IN_CONTAINER=true \
     DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=false
 
@@ -57,6 +59,9 @@ RUN sed -i 's/\r$//' /usr/local/bin/api-entrypoint.sh \
 # .NET host as `familynido` via su-exec.
 EXPOSE 8080
 
+# Fallback healthcheck for standalone container runs. The compose file
+# overrides this with a healthcheck that uses the configurable port
+# (FAMILYNIDO_API_PORT).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
     CMD wget -qO- http://localhost:8080/health/live || exit 1
 

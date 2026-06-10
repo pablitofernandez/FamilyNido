@@ -7,6 +7,11 @@
 # login UI when /api/auth/providers reports oidcEnabled=false.
 #
 #   docker compose -f deploy/docker-compose.dev.yml up -d
+#
+# NOTE: This compose file uses hardcoded credentials for developer convenience.
+# If you copy parts of it into a multi-service docker-compose alongside other
+# stacks, namespace the PostgreSQL env vars with a FAMILYNIDO_ prefix to avoid
+# collisions (see deploy/.env.example for the convention).
 
 services:
   db:
