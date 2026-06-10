@@ -26,10 +26,33 @@ The right default for a home server is `latest` — it follows tagged
 releases, never moves under your feet unless a new release is cut. See
 *Updating*, *Trying a PR build* and *Rolling back* below.
 
+## Environment variables
+
+All FamilyNido env vars use a `FAMILYNIDO_` prefix. This prevents
+collisions when FamilyNido runs alongside other services in the same
+docker-compose project — a `POSTGRES_PASSWORD` from another stack won't
+leak into FamilyNido's database.
+
+The template is `deploy/.env.example`. Copy it to `.env` and fill in
+your values:
+
+```bash
+cp deploy/.env.example .env
+# Edit .env with your values
+```
+
+For multi-service deployments, you can rename it to `.familynido.env`
+and pass it explicitly so docker-compose doesn't pick up other services'
+`.env` files:
+
+```bash
+docker compose --env-file .familynido.env -f docker-compose.prod.yml up -d
+```
+
 ## First-time server setup
 
-Prerequisites on the server (Ubuntu, Docker, Traefik on the
-`${TRAEFIK_NETWORK}` network with a Let's Encrypt cert resolver).
+Prerequisites on the server (Ubuntu, Docker, and either Traefik or
+nginx-proxy on an external Docker network).
 
 1. **Create a Personal Access Token** on GitHub with scope `read:packages`.
    GHCR is private for private repos, so the server needs to authenticate.
@@ -51,7 +74,7 @@ Prerequisites on the server (Ubuntu, Docker, Traefik on the
 
    Copy `deploy/docker-compose.prod.yml` and `deploy/.env.example` from
    this repo into that folder, rename the example to `.env`, and fill it in
-   with the Postgres credentials. **OIDC is optional** — see the box below.
+   with your values. **OIDC is optional** — see the box below.
 
 4. **Pull and start**:
 
@@ -60,8 +83,8 @@ Prerequisites on the server (Ubuntu, Docker, Traefik on the
    docker compose -f docker-compose.prod.yml up -d
    ```
 
-5. Traefik picks the service up via the labels and serves it at the
-   `${TRAEFIK_HOST}` you configured once Let's Encrypt issues the cert.
+5. Your reverse proxy picks the service up via the labels and serves it at
+   the hostname you configured once the TLS cert is issued.
 
 6. **Create the first admin.** The first time you load the site in a
    browser you'll be routed to `/setup` — a one-page form that collects
@@ -70,9 +93,102 @@ Prerequisites on the server (Ubuntu, Docker, Traefik on the
    No SQL, no OIDC needed. Once you're in, invite the rest of the family
    from **Nido → Añadir miembro**.
 
-> **OIDC client id.** The default `OIDC_CLIENT_ID` is `familynido`. If you
-> use PocketID or another upstream IdP, create a client with that id (or
-> change the value here to match what your IdP exposes).
+> **OIDC client id.** The default `FAMILYNIDO_OIDC_CLIENT_ID` is `familynido`.
+> If you use PocketID or another upstream IdP, create a client with that id
+> (or change the value here to match what your IdP exposes).
+
+## Configuring ports and hostnames
+
+The following vars in your `.env` file control how the containers discover
+each other and which ports they bind to. All have sensible defaults so you
+only need to set them if your setup differs.
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `FAMILYNIDO_DB_HOST` | `db` | Hostname the API uses to reach PostgreSQL |
+| `FAMILYNIDO_DB_PORT` | `5432` | Port PostgreSQL listens on |
+| `FAMILYNIDO_API_HOST` | `api` | Hostname nginx uses to reach the API |
+| `FAMILYNIDO_API_PORT` | `8080` | Port the API (Kestrel) listens on inside its container |
+| `FAMILYNIDO_WEB_PORT` | `8080` | Port nginx listens on inside the web container |
+
+**Changing the API port example.** If port 8080 is already taken by another
+service on your proxy network, set `FAMILYNIDO_API_PORT=9090` and
+`FAMILYNIDO_WEB_PORT=9090`. The nginx template and both healthchecks will
+pick up the new port automatically.
+
+**External database example.** If your PostgreSQL runs on the host machine
+rather than in Docker, set `FAMILYNIDO_DB_HOST=host.docker.internal` (or
+the host's LAN IP) and `FAMILYNIDO_DB_PORT=5432`. Remove the `db` service
+and the `depends_on` block from the compose file.
+
+## Reverse proxy setup
+
+FamilyNido supports **Traefik** (default) and **nginx-proxy**
+(`nginxproxy/nginx-proxy`) out of the box. Both sets of labels coexist on
+the web container — each proxy ignores the other's labels.
+
+### Traefik (default)
+
+Set these in your `.env`:
+
+```env
+FAMILYNIDO_PROXY_NETWORK=traefik
+FAMILYNIDO_TRAEFIK_HOST=familia.example.com
+FAMILYNIDO_TRAEFIK_ROUTER_NAME=familynido
+FAMILYNIDO_TRAEFIK_TLS_RESOLVER=letsencrypt
+```
+
+The `FAMILYNIDO_PROXY_NETWORK` must match the Docker network your Traefik
+container is on. Create it if it doesn't exist:
+
+```bash
+docker network create traefik
+```
+
+### nginx-proxy
+
+Set these in your `.env`:
+
+```env
+FAMILYNIDO_PROXY_NETWORK=nginx-proxy
+FAMILYNIDO_VIRTUAL_HOST=familia.example.com
+FAMILYNIDO_VIRTUAL_PORT=8080
+```
+
+Make sure your nginx-proxy container is on a network named `nginx-proxy`:
+
+```bash
+docker network create nginx-proxy
+```
+
+The `VIRTUAL_HOST` and `VIRTUAL_PORT` labels on the web container tell
+nginx-proxy where to route traffic. The Traefik labels are harmless and
+can be left in place (or removed if you prefer a cleaner `docker inspect`).
+
+## Running alongside other services
+
+FamilyNido's env vars are namespaced with `FAMILYNIDO_` so they don't
+collide with other services in the same docker-compose project. To
+integrate FamilyNido into your existing docker-compose file:
+
+1. Copy the three services (`db`, `api`, `web`), the three named volumes,
+   and the two networks from `docker-compose.prod.yml` into your compose
+   file.
+
+2. Create a `.familynido.env` file from `deploy/.env.example` and fill in
+   your FamilyNido-specific values.
+
+3. Launch with:
+
+   ```bash
+   docker compose --env-file .familynido.env up -d
+   ```
+
+   The `--env-file` flag keeps FamilyNido's vars in their own file so your
+   main `.env` stays clean.
+
+If your other services already use port 8080 or hostnames like `db`/`api`,
+change them via the [port and hostname vars](#configuring-ports-and-hostnames).
 
 ## Google Calendar credentials
 
@@ -93,9 +209,9 @@ backend needs an OAuth client to drive the consent flow:
 4. Copy the client id and secret into `.env`:
 
    ```env
-   GOOGLE_CLIENT_ID=...
-   GOOGLE_CLIENT_SECRET=...
-   GOOGLE_OAUTH_REDIRECT_URI=https://<your-host>/api/calendar/google/callback
+   FAMILYNIDO_GOOGLE_CLIENT_ID=...
+   FAMILYNIDO_GOOGLE_CLIENT_SECRET=...
+   FAMILYNIDO_GOOGLE_OAUTH_REDIRECT_URI=https://<your-host>/api/calendar/google/callback
    ```
 
 5. Restart the API container so the new env vars are picked up:
@@ -105,7 +221,7 @@ backend needs an OAuth client to drive the consent flow:
    ```
 
 The callback path is already proxied by the existing `/api/` block in
-`deploy/nginx/default.conf`, so no extra reverse-proxy config is needed.
+the nginx config, so no extra reverse-proxy config is needed.
 
 ## Updating to the latest release
 
@@ -190,3 +306,60 @@ When you're ready to come back to the regular release stream, drop
 Not yet automated. After a deploy that includes a new EF migration, run
 them manually from the repo on the dev machine pointed at the prod DB, or
 (TODO) add `db.Database.Migrate()` to `Program.cs` gated by config.
+
+## Migration from v0.1.x
+
+Starting with the next release, all env vars use a `FAMILYNIDO_` prefix.
+If you're upgrading from an older version, rename the following vars in
+your `.env` file:
+
+| Old name | New name |
+|---|---|
+| `PUID` | `FAMILYNIDO_PUID` |
+| `PGID` | `FAMILYNIDO_PGID` |
+| `POSTGRES_DB` | `FAMILYNIDO_POSTGRES_DB` |
+| `POSTGRES_USER` | `FAMILYNIDO_POSTGRES_USER` |
+| `POSTGRES_PASSWORD` | `FAMILYNIDO_POSTGRES_PASSWORD` |
+| `OIDC_AUTHORITY` | `FAMILYNIDO_OIDC_AUTHORITY` |
+| `OIDC_CLIENT_ID` | `FAMILYNIDO_OIDC_CLIENT_ID` |
+| `OIDC_CLIENT_SECRET` | `FAMILYNIDO_OIDC_CLIENT_SECRET` |
+| `OIDC_REQUIRE_HTTPS` | `FAMILYNIDO_OIDC_REQUIRE_HTTPS` |
+| `GOOGLE_CLIENT_ID` | `FAMILYNIDO_GOOGLE_CLIENT_ID` |
+| `GOOGLE_CLIENT_SECRET` | `FAMILYNIDO_GOOGLE_CLIENT_SECRET` |
+| `GOOGLE_OAUTH_REDIRECT_URI` | `FAMILYNIDO_GOOGLE_OAUTH_REDIRECT_URI` |
+| `EMAIL__ENABLED` | `FAMILYNIDO_EMAIL_ENABLED` |
+| `EMAIL__SMTPHOST` | `FAMILYNIDO_EMAIL_SMTPHOST` |
+| `EMAIL__SMTPPORT` | `FAMILYNIDO_EMAIL_SMTPPORT` |
+| `EMAIL__SMTPUSERNAME` | `FAMILYNIDO_EMAIL_SMTPUSERNAME` |
+| `EMAIL__SMTPPASSWORD` | `FAMILYNIDO_EMAIL_SMTPPASSWORD` |
+| `EMAIL__SMTPUSESTARTTLS` | `FAMILYNIDO_EMAIL_SMTPUSESTARTTLS` |
+| `EMAIL__FROM` | `FAMILYNIDO_EMAIL_FROM` |
+| `EMAIL__APPBASEURL` | `FAMILYNIDO_EMAIL_APPBASEURL` |
+| `EMAIL__INVITATIONLIFETIME` | `FAMILYNIDO_EMAIL_INVITATIONLIFETIME` |
+| `TRAEFIK_NETWORK` | `FAMILYNIDO_TRAEFIK_NETWORK` |
+| `TRAEFIK_ROUTER_NAME` | `FAMILYNIDO_TRAEFIK_ROUTER_NAME` |
+| `TRAEFIK_HOST` | `FAMILYNIDO_TRAEFIK_HOST` |
+| `TRAEFIK_TLS_RESOLVER` | `FAMILYNIDO_TRAEFIK_TLS_RESOLVER` |
+
+**New vars** (no old equivalent; defaults apply if unset):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `FAMILYNIDO_DB_HOST` | `db` | PostgreSQL hostname |
+| `FAMILYNIDO_DB_PORT` | `5432` | PostgreSQL port |
+| `FAMILYNIDO_API_HOST` | `api` | API hostname (for nginx proxy_pass) |
+| `FAMILYNIDO_API_PORT` | `8080` | API listen port |
+| `FAMILYNIDO_WEB_PORT` | `8080` | Web/nginx listen port |
+| `FAMILYNIDO_PROXY_NETWORK` | `traefik` | Reverse proxy Docker network |
+| `FAMILYNIDO_VIRTUAL_HOST` | (same as TRAEFIK_HOST) | nginx-proxy VIRTUAL_HOST |
+| `FAMILYNIDO_VIRTUAL_PORT` | `8080` | nginx-proxy VIRTUAL_PORT |
+
+**Unchanged vars** (already prefixed):
+
+- `FAMILYNIDO_BASE_URL`
+- `FAMILYNIDO_TIMEZONE`
+- `GHCR_OWNER`
+- `IMAGE_TAG`
+
+After renaming, run `docker compose -f docker-compose.prod.yml config` to
+verify all variables resolve correctly before deploying.
