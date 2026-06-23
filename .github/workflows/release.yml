@@ -47,7 +47,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           # Check out the actual tag, not the default-branch tip, so
           # both push-on-tag and manual workflow_dispatch end up with
@@ -98,7 +98,7 @@ jobs:
       contents: write   # gh release create needs this
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
           # The release notes are extracted from CHANGELOG.md, which
